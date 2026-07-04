@@ -1,35 +1,16 @@
 import os
 
-from fastapi import Depends, Header, HTTPException, status
-from jose import JWTError, jwt
+import httpx
+from fastapi import Depends, Header, HTTPException
 from supabase import Client, create_client
 
 SUPABASE_URL = os.environ["SUPABASE_URL"]
-SUPABASE_ANON_KEY = os.environ["SUPABASE_ANON_KEY"]
-SUPABASE_SERVICE_ROLE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
-SUPABASE_JWT_SECRET = os.environ["SUPABASE_JWT_SECRET"]
-
-# Anon-key client: respects RLS, used for all normal per-user reads/writes.
-# The client authenticates as the calling user via postgrest's Authorization header,
-# set per-request in get_supabase() below, so RLS policies apply exactly as if the
-# frontend had called Supabase directly.
-_anon_client: Client = create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
+SUPABASE_ANON_KEY = os.environ["SUPABASE_ANON_KEY"]            # publishable key (sb_publishable_…)
+SUPABASE_SERVICE_ROLE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]  # secret key (sb_secret_…)
 
 # Service-role client: bypasses RLS entirely. Only ever used inside admin routes
 # and the Whoop/Sheets background jobs — never constructed from a user-supplied token.
 service_client: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
-
-
-def _decode_token(token: str) -> dict:
-    try:
-        return jwt.decode(
-            token,
-            SUPABASE_JWT_SECRET,
-            algorithms=["HS256"],
-            audience="authenticated",
-        )
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
 
 
 class CurrentUser:
@@ -40,14 +21,22 @@ class CurrentUser:
 
 
 def get_current_user(authorization: str | None = Header(default=None)) -> CurrentUser:
+    """Verify the caller's Supabase access token by asking Supabase's auth server
+    who it belongs to. Works with both HS256 legacy secrets and the new ECC/RSA
+    signing keys, so we don't hard-code an algorithm or fetch JWKS ourselves."""
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Missing bearer token")
     token = authorization.split(" ", 1)[1]
-    payload = _decode_token(token)
-    user_id = payload.get("sub")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Token missing subject")
-    return CurrentUser(user_id=user_id, email=payload.get("email"), token=token)
+
+    resp = httpx.get(
+        f"{SUPABASE_URL}/auth/v1/user",
+        headers={"Authorization": f"Bearer {token}", "apikey": SUPABASE_ANON_KEY},
+        timeout=10,
+    )
+    if resp.status_code != 200:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    data = resp.json()
+    return CurrentUser(user_id=data["id"], email=data.get("email"), token=token)
 
 
 def get_supabase(user: CurrentUser = Depends(get_current_user)) -> Client:

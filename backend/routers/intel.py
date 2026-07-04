@@ -3,14 +3,23 @@ import os
 from datetime import date, timedelta
 
 import anthropic
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from supabase import Client
 
 from deps import CurrentUser, get_current_user, get_supabase
 
 router = APIRouter(prefix="/intel", tags=["intel"])
 
-_client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+_client_cache = {}
+
+
+def _get_client():
+    if "c" not in _client_cache:
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise HTTPException(status_code=503, detail="Intel not configured (missing ANTHROPIC_API_KEY)")
+        _client_cache["c"] = anthropic.Anthropic(api_key=api_key)
+    return _client_cache["c"]
 
 INTEL_SYSTEM_PROMPT = """You are the user's personal performance coach embedded in their 90-day Life OS dashboard.
 You have deep context on their situation from the profile and track data provided.
@@ -144,7 +153,7 @@ def generate_intel(
         return cached["payload"]
 
     context = _build_context(supabase, user.id)
-    message = _client.messages.create(
+    message = _get_client().messages.create(
         model="claude-sonnet-4-6",
         max_tokens=1000,
         system=INTEL_SYSTEM_PROMPT,

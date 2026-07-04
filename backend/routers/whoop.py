@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException  # noqa: F401
 from fastapi.responses import RedirectResponse
 from supabase import Client
 
@@ -11,10 +11,16 @@ from deps import CurrentUser, get_current_user, get_supabase, service_client
 
 router = APIRouter(prefix="/whoop", tags=["whoop"])
 
-WHOOP_CLIENT_ID = os.environ["WHOOP_CLIENT_ID"]
-WHOOP_CLIENT_SECRET = os.environ["WHOOP_CLIENT_SECRET"]
-WHOOP_REDIRECT_URI = os.environ["WHOOP_REDIRECT_URI"]
-FRONTEND_ORIGIN = os.environ["FRONTEND_ORIGIN"]
+WHOOP_CLIENT_ID = os.environ.get("WHOOP_CLIENT_ID")
+WHOOP_CLIENT_SECRET = os.environ.get("WHOOP_CLIENT_SECRET")
+WHOOP_REDIRECT_URI = os.environ.get("WHOOP_REDIRECT_URI")
+FRONTEND_ORIGIN = os.environ.get("FRONTEND_ORIGIN", "http://localhost:5173")
+
+
+def _require_config():
+    if not (WHOOP_CLIENT_ID and WHOOP_CLIENT_SECRET and WHOOP_REDIRECT_URI):
+        raise HTTPException(status_code=503, detail="Whoop integration not configured")
+
 
 AUTHORIZE_URL = "https://api.prod.whoop.com/oauth/oauth2/auth"
 TOKEN_URL = "https://api.prod.whoop.com/oauth/oauth2/token"
@@ -25,6 +31,7 @@ SCOPES = "read:recovery read:sleep read:workout read:cycles offline"
 
 @router.get("/connect")
 def connect(user: CurrentUser = Depends(get_current_user)):
+    _require_config()
     params = {
         "response_type": "code",
         "client_id": WHOOP_CLIENT_ID,
